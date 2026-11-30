@@ -9,6 +9,19 @@ Currently two event targets can be configured:
 1. Notification backend via Kafka topic
 1. ServiceLog via REST API
 
+## Which issues are sent
+
+Each target has its own event filter, thresholds and tag filter (see [Configuration](configuration.md)). The total risk of an issue is `(likelihood + impact) / 2`, rounded down, the same way Advisor computes it: 1 is low, 2 moderate, 3 important and 4 critical.
+
+The values used in stage and prod are set in `deploy/clowdapp.yaml`:
+
+| Target | Total risk | Tags |
+|--------|------------|------|
+| Notification backend (email) | `totalRisk >= 2`, so moderate, important and critical | not checked, managed rules are included |
+| ServiceLog | any (threshold `0`) | only rules tagged `osd_customer` (managed rules) |
+
+Neither target checks whether the cluster itself is managed. On top of that, the rules disabled by the customer are skipped, unless the service runs with `--ignore-disabled-rules`.
+
 
 
 ## Notification backend
@@ -71,16 +84,7 @@ like:
 }
 ```
 
-The severity field is set using a 1-1 relationship with the calculated total risk
-of the processed issues. The equivalence between our severity levels and the service
-log severity levels is as follows:
-
-```
-Critical - Critical
-Important - Major
-Moderate - Warning
-Low - Info
-```
+The severity field is set from the total risk of the issue, using the same labels: `Low`, `Moderate`, `Important` and `Critical`. Before the OCM Service Log migration in 2026, the API used `Info`, `Warning`, `Major` and `Critical` instead.
 
 ### Formats and styles in description field
 
@@ -159,6 +163,6 @@ the following subset of fields (each entry is associated with a single report):
 - `cluster_uuid` is set to UUID of the cluster related to the report associated with created entry
 - `created_by` is set to the value of `created_by` from the service_log configuration
 - `username` is set to the value of `username` from the service_log configuration
-- `severity` is mapped from the rule's total risk using the mapping described above (Low=Info, Moderate=Warning, Important=Major, Critical=Critical)
+- `severity` is set from the rule's total risk (`Low`, `Moderate`, `Important` or `Critical`)
 
 More information about the [template renderer can be found here](template_renderer.md)).
