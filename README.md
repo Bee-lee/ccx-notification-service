@@ -93,6 +93,8 @@ Configuration is described [in this document](https://redhatinsights.github.io/c
 
 With a valid configuration, you can start the service with `./ccx-notification-service --instant-reports`. It also reads the rules disabled by customers from the aggregator database (`[aggregator_storage]`). Add `--ignore-disabled-rules` to skip that.
 
+To run the service locally with its dependencies, see [docs/local_setup.md](docs/local_setup.md).
+
 ### All command line options
 
 List of all available command line options:

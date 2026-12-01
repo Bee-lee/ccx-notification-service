@@ -9,7 +9,6 @@ The service reads from the notification database (populated by `ccx-notification
 ## Important Notes
 
 - For broader context on the architecture, data flow, and notification targets, see the docs in `docs/` (particularly `architecture.md`, `data_flow.md`, `event_targets.md`, and `configuration.md`).
-- **Do not read files under `docs/_outdated/`**. These contain outdated documentation that has not been corrected and will mislead you.
 
 ## Repository Structure
 
@@ -21,7 +20,7 @@ ccx-notification-service/
 ├── deploy/                         # ClowdApp deployment manifest (clowdapp.yaml)
 ├── differ/                         # Core business logic (see below)
 ├── docs/                           # Documentation (architecture, data flow, configuration, etc.)
-│   └── _outdated/                  # Outdated docs moved here, do not use
+├── local_setup/                    # Files and scripts for running the service locally (see docs/local_setup.md)
 ├── ocmclient/                      # OCM (OpenShift Cluster Manager) client interface
 ├── producer/                       # Notification delivery implementations
 │   ├── kafka/                      # Kafka producer (sends to platform.notifications.ingress)
@@ -32,9 +31,10 @@ ccx-notification-service/
 ├── tools/                          # Diagram generation scripts
 ├── types/                          # Shared type definitions (CliFlags, Report, ClusterEntry, etc.)
 ├── config.toml                     # Default configuration file
-├── config-devel.toml               # Local development configuration
+├── config-devel.toml               # Local development configuration (see docs/local_setup.md)
 ├── Makefile                        # Build, test, and lint targets
 ├── Dockerfile                      # Container image build
+├── docker-compose.yml              # Dependencies for running the service locally (see docs/local_setup.md)
 └── .golangci.yml                   # Golangci-lint configuration
 ```
 
@@ -94,6 +94,8 @@ make build # builds the binary
 ```
 
 The binary is placed in the current directory as `ccx-notification-service`.
+
+To run it locally against PostgreSQL, Kafka, the notification writer and mocks of the other services: `podman compose up -d`, `local_setup/send_report.sh`, then `local_setup/run.sh` (see `docs/local_setup.md`).
 
 ## How to Run Tests
 
