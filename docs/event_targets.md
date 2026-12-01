@@ -13,7 +13,7 @@ Currently two event targets can be configured:
 
 Each target has its own event filter, thresholds and tag filter (see [Configuration](configuration.md)). The total risk of an issue is `(likelihood + impact) / 2`, rounded down, the same way Advisor computes it: 1 is low, 2 moderate, 3 important and 4 critical.
 
-The values used in stage and prod are set in `deploy/clowdapp.yaml`:
+The values used in stage and prod are set in `deploy/clowdapp.yaml`. The email job has no tag filter because `tag_filter_enabled` is `false` in `config.toml`, which is part of the image:
 
 | Target | Total risk | Tags |
 |--------|------------|------|
@@ -72,7 +72,7 @@ like:
 
 ```json
 {
-    "severity": "Info",
+    "severity": "Low",
     "service_name": "Insights",
     "username": "Insights",
     "cluster_uuid": "d484b150-3106-4d6a-96b4-e03c327a2f66",
@@ -113,7 +113,7 @@ to use it.
     last_name       string
     service_name    string
     severity        stringEnum:
-                    [ Info, Warning, Major, Critical ]
+                    [ Low, Moderate, Important, Critical ]
     subscription_id string
     summary         string
     Timestamp       string($date-time)
@@ -139,7 +139,7 @@ to use it.
   "internal_only": false,
   "last_name": "string",
   "service_name": "string",
-  "severity": "Info",
+  "severity": "Low",
   "subscription_id": "string",
   "summary": "string",
   "timestamp": "2022-07-11T16:44:27.146Z",

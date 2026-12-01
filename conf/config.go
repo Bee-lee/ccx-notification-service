@@ -32,7 +32,7 @@ package conf
 // https://redhatinsights.github.io/ccx-notification-service/packages/conf/config.html
 
 // Default name of configuration file is config.toml
-// It can be changed via environment variable NOTIFICATION_SERVICE_CONFIG_FILE
+// It can be changed via environment variable CCX_NOTIFICATION_SERVICE_CONFIG_FILE
 
 // An example of configuration file that can be used in devel environment:
 //
@@ -50,8 +50,9 @@ package conf
 // debug = true
 // log_level = ""
 //
-// Environment variables that can be used to override configuration file settings:
-// TBD
+// Any configuration file setting can be overridden by an environment variable
+// with the CCX_NOTIFICATION_SERVICE__ prefix and __ between the section and
+// the key, for example CCX_NOTIFICATION_SERVICE__STORAGE__PG_HOST.
 
 import (
 	"bytes"

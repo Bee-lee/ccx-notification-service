@@ -44,7 +44,7 @@ outside of main configuration file(like passwords).
 ### Clowder configuration
 
 In Clowder environment, some configuration options are injected automatically.
-Currently Kafka broker configuration is injected this side. To test this
+Currently the Kafka broker and the notification database configuration are injected this side. To test this
 behavior, it is possible to specify path to Clowder-related configuration file
 via `ACG_CONFIG` environment variable:
 
@@ -196,7 +196,7 @@ blocked_clusters = ["bbbbbbbb-0000-0000-0000-000000000000", "bbbbbbbb-1111-1111-
 - `filter_blocked_clusters` enables or disables cluster filtering according to block list
 - `blocked_clusters` contains list of disabled clusters (depends on previous configuration option)
 
-Please note that it is possible to use either allow list or block list, or both, if really needed.
+Please note that when the allow list is enabled, the block list is not used.
 
 
 ## Logging configuration

@@ -16,28 +16,21 @@ limitations under the License.
 
 // Entry point to the notification service.
 //
-// The purpose of this service is to enable sending automatic email
-// notifications and ServiceLog events to users for all serious issues found in
-// their OpenShift clusters. The "instant" mode of this service runs as a
-// cronjob every fifteen minutes, and it sends a sequence of events to the
-// configured Kafka topic so that the notification backend can process them and
-// create email notifications based on the provided events.
+// The purpose of this service is to send automatic email notifications and
+// ServiceLog events to users about new issues found in their OpenShift
+// clusters. It runs as two cronjobs. The first one sends events to the
+// configured Kafka topic, and the notification backend turns them into email
+// notifications. The second one creates ServiceLog entries. Which issues each
+// of them sends is configured by the event filter, thresholds and tag filter
+// of the target, see README.md and docs/event_targets.md.
 //
-// Additionally ServiceLog events are created, these can be displayed on
-// cluster pages. Currently the events are only created for the *important* and
-// *critical* issues found in the new_reports table of the configured
-// PostgreSQL database. Once the reports are processed, the DB is updated with
-// info about sent events by populating the reported table with the
-// corresponding information. For more info about initialising the database and
-// perform migrations, take a look at the
-// https://github.com/RedHatInsights/ccx-notification-writer.
+// The issues are read from the new_reports table of the notification
+// database. Every processed cluster gets a new row in the reported table. For
+// more info about initialising the database and running migrations, take a
+// look at https://github.com/RedHatInsights/ccx-notification-writer.
 //
-// In the instant notification mode, one email will be received for each
-// cluster with important or critical issues.
-//
-// Additionally this service exposes several metrics about consumed and
-// processed messages. These metrics can be aggregated by Prometheus and
-// displayed by Grafana tools.
+// The service also pushes metrics to a Prometheus Pushgateway, so they can be
+// displayed in Grafana.
 package main
 
 // Entry point to the CCX Notification service

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The CCX Notification Service detects new or changed OCP Advisor rule hits and notifies customers about them. It runs as a periodic CronJob (with `--instant-reports --verbose`) on OpenShift, not as a long-running deployment. Two separate CronJobs exist in production: one sends notifications via Kafka (`to-notification-backend`) and the other sends entries to the OCM ServiceLog API (`to-service-log`). Only one target can be active per deployment.
+The CCX Notification Service detects new or changed OCP Advisor rule hits and notifies customers about them. It runs as a periodic CronJob (with `--instant-reports`, see Deployment for all the flags) on OpenShift, not as a long-running deployment. Two separate CronJobs exist in production: one sends notifications via Kafka (`to-notification-backend`) and the other sends entries to the OCM ServiceLog API (`to-service-log`). Only one target can be active per deployment.
 
 The service reads from the notification database (populated by `ccx-notification-writer` consuming from Kafka), compares new reports against previously reported ones using a cooldown mechanism, and sends notifications only for genuinely new issues that pass the event filter (total risk threshold) and tag filter of the target.
 
@@ -44,7 +44,7 @@ ccx-notification-service/
 
 This is where most of the business logic lives. Key files and their responsibilities:
 
-- **`differ.go`** — Main processing loop. `Run()` is the entry point called from `main()`. It creates a `Differ` instance via `New()`, then calls `start()` which runs the initialization sequence and processing loop. The `start()` function follows this order: register metrics, fetch rule content from content service, set up notification states and types from DB, read cluster list from `new_reports`, filter clusters, load previously reported records for cooldown, then call `ProcessClusters()`. If you need to add a new initialization step (e.g., connecting to a second database), it goes inside `start()` in the appropriate position. The per-cluster processing happens in `processReportsByCluster()`. The Kafka and ServiceLog paths have duplicated per-rule filtering logic in two different functions: `produceEntriesToKafka()` filters rules inline during message building, while `getReportsWithIssuesToNotify()` pre-filters all rules into a separate list for the ServiceLog path. Both are marked with `//TODO: Duplicated`.
+- **`differ.go`** — Main processing loop. `Run()` is the entry point called from `main()`. It creates a `Differ` instance via `New()`, then calls `start()` which runs the initialization sequence and processing loop. The `start()` function follows this order: register metrics, read the disabled rules from the aggregator database (unless `--ignore-disabled-rules`), fetch rule content from content service, set up notification states and types from DB, read cluster list from `new_reports`, filter clusters, load previously reported records for cooldown, then call `ProcessClusters()`. New initialization steps go inside `start()` in the appropriate position. The per-cluster processing happens in `processReportsByCluster()`. The Kafka and ServiceLog paths have duplicated per-rule filtering logic in two different functions: `produceEntriesToKafka()` filters rules inline during message building, while `getReportsWithIssuesToNotify()` pre-filters all rules into a separate list for the ServiceLog path. Both are marked with `//TODO: Duplicated`.
 - **`comparator.go`** — Cooldown and notification state logic. `ShouldNotify()` is called per-rule (not per-cluster) to determine whether a notification should be sent by comparing against previously reported records. `IssueNotInReport()` does the actual rule comparison by Type, Module, and ErrorKey. Also contains the `updateNotificationRecord*` functions that write processing outcomes to the `reported` table.
 - **`storage.go`** — Database abstraction layer. Defines the `Storage` interface and its PostgreSQL implementation (`DBStorage`). All SQL queries live here, including `ReadClusterList()`, `ReadReportForClusterAtTime()`, `ReadLastNotifiedRecordForClusterList()` (the cooldown query), and `WriteNotificationRecordForCluster()`.
 - **`content.go`** — Fetches rule content (titles, descriptions, impacts, tags) from the content service.
@@ -58,15 +58,15 @@ This is where most of the business logic lives. Key files and their responsibili
 
 **Database connections.** The service's main database is the notification DB (shared with `ccx-notification-writer`). All tables it reads from and writes to during processing (`new_reports`, `reported`, `states`, `notification_types`, `read_errors`) are in this one database. In addition, unless `--ignore-disabled-rules` is set, the service opens a short-lived read-only connection to the aggregator database (configured in `[aggregator_storage]`) at startup, reads the rules customers disabled from `cluster_rule_toggle` and `rule_disable`, and closes the connection before processing any cluster.
 
-**The `new_reports` table.** This is the input queue for the service, populated by `ccx-notification-writer` consuming from Kafka. Each row contains `org_id`, `account_number`, `cluster` (UUID), `report` (full JSON with all rule hits), `updated_at`, and `kafka_offset`. When the service reads from this table, `ReadClusterList()` uses `SELECT DISTINCT ON (cluster) ... ORDER BY cluster, updated_at DESC`, which means only the most recent report per cluster is processed. Older entries for the same cluster are ignored. The table is not cleaned up during normal processing — cleanup is done by running the service with the `--new-reports-cleanup` flag (or `--cleanup-on-startup` to clean both `new_reports` and `reported` before processing).
+**The `new_reports` table.** This is the input queue for the service, populated by `ccx-notification-writer` consuming from Kafka. Each row contains `org_id`, `account_number`, `cluster` (UUID), `report` (full JSON with all rule hits), `updated_at`, and `kafka_offset`. When the service reads from this table, `ReadClusterList()` uses `SELECT DISTINCT ON (cluster) ... ORDER BY cluster, updated_at DESC`, which means only the most recent report per cluster is processed. Older entries for the same cluster are ignored. The table is not cleaned up during normal processing. In deployed environments the `ccx-notification-db-cleaner` job from ccx-notification-writer cleans it (8 days in prod). This service can do it too with `--new-reports-cleanup` (or `--cleanup-on-startup` to clean both `new_reports` and `reported` before processing).
 
 **The `reported` table and its states.** Every time the service processes a cluster, it inserts a new row into the `reported` table (it never updates existing rows, the table is append-only). The primary key is `(org_id, cluster, notified_at)` where `notified_at` is set to `time.Now()` on each run, so each run produces a new row. The `state` column records what happened. The state IDs are read from the `states` table in the database at runtime via `ReadStates()`, but in practice they map to:
 
 | State | Value   | Meaning |
 |-------|---------|---------|
 | 1     | `sent`  | Notification was delivered to the customer |
-| 2     | `same`  | Skipped, no new issues compared to what was previously reported |
-| 3     | `lower` | Skipped, all issues were below the total risk threshold |
+| 2     | `same`  | Skipped, no new issues compared to what was previously reported, or none of them passed the filters |
+| 3     | `lower` | Not used, such clusters get `same` |
 | 4     | `error` | Notification delivery failed |
 
 The `event_type_id` column tracks the notification target (1 = Kafka, 2 = ServiceLog, defined as constants in `types/types.go`). Kafka and ServiceLog cooldowns are tracked independently.
@@ -178,7 +178,7 @@ Key sections in the config file:
 
 Only one of `kafka_broker` or `service_log` can be enabled at a time. The service will refuse to start if both are enabled.
 
-The filter values used in stage and prod are hardcoded in `deploy/clowdapp.yaml`. The Kafka (email) job sends issues with `totalRisk >= 2` (moderate, important, critical) and doesn't filter by tags. The ServiceLog job uses threshold `0` (any total risk) but only sends rules tagged `osd_customer` (managed rules). Neither job knows whether a cluster is managed. Total risk is `(likelihood + impact) / 2`, rounded down, the same as in Advisor. See `docs/event_targets.md`.
+The filter values used in stage and prod are hardcoded in `deploy/clowdapp.yaml`, except the Kafka tag filter, which is off because of `config.toml` in the image. The Kafka (email) job sends issues with `totalRisk >= 2` (moderate, important, critical) and doesn't filter by tags. The ServiceLog job uses threshold `0` (any total risk) but only sends rules tagged `osd_customer` (managed rules). Neither job knows whether a cluster is managed. Total risk is `(likelihood + impact) / 2`, rounded down, the same as in Advisor. See `docs/event_targets.md`.
 
 ## Deployment
 
