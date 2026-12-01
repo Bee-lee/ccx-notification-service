@@ -1,0 +1,194 @@
+# Copyright 2026 Red Hat, Inc
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Dependencies for running the service locally, see docs/local_setup.md.
+# The service itself runs on the host and connects to localhost:5432,
+# localhost:9092, the mocks on localhost:8082 (8000, 8001, 8083) and the
+# Pushgateway on localhost:9091.
+#
+# Parts of this file repeat what insights-behavioral-spec does for the BDD
+# tests (its docker-compose.yml and the notification service test steps).
+# Its compose file can't be used as is, because it's made for running the
+# tests inside its own container, see "Relation to the BDD tests" in
+# docs/local_setup.md.
+
+services:
+  # Notification database and aggregator database (local_setup/create_aggregator_db.sql)
+  db:
+    image: docker.io/library/postgres:18
+    ports:
+      - 5432:5432
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=notification
+    volumes:
+      - ./local_setup/create_aggregator_db.sql:/docker-entrypoint-initdb.d/create_aggregator_db.sql:ro,z
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  # Single node Kafka. The host uses localhost:9092, the containers local-kafka:19092.
+  # The image used by the BDD tests (quay.io/ccxdev/kafka-no-zk) can advertise
+  # only one host name, which the service on the host can't resolve.
+  # The containers don't use the name "kafka", because podman copies the host
+  # /etc/hosts into them, and older local setups asked to add "127.0.0.1 kafka"
+  # there.
+  kafka:
+    image: docker.io/apache/kafka:4.4.0
+    networks:
+      default:
+        aliases:
+          - local-kafka
+    ports:
+      - 9092:9092
+    environment:
+      - KAFKA_NODE_ID=1
+      - KAFKA_PROCESS_ROLES=broker,controller
+      - KAFKA_LISTENERS=CONTAINER://:19092,HOST://:9092,CONTROLLER://:9093
+      - KAFKA_ADVERTISED_LISTENERS=CONTAINER://local-kafka:19092,HOST://localhost:9092
+      - KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTAINER:PLAINTEXT,HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
+      - KAFKA_INTER_BROKER_LISTENER_NAME=CONTAINER
+      - KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER
+      - KAFKA_CONTROLLER_QUORUM_VOTERS=1@localhost:9093
+      - KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1
+      - KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1
+      - KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1
+      - KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "localhost:9092", "--list"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+
+  create-topics:
+    image: docker.io/apache/kafka:4.4.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        for topic in ccx.ocp.results platform.notifications.ingress platform.payload-status; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server local-kafka:19092 --create --if-not-exists --topic $$topic
+        done
+
+  # Same as initializenotificationdb in the insights-behavioral-spec docker-compose.yml
+  init-notification-db:
+    image: quay.io/redhat-services-prod/obsint-processing-tenant/notification-writer/notification-writer:latest
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      - CCX_NOTIFICATION_WRITER__STORAGE__DB_DRIVER=postgres
+      - CCX_NOTIFICATION_WRITER__STORAGE__PG_USERNAME=postgres
+      - CCX_NOTIFICATION_WRITER__STORAGE__PG_PASSWORD=postgres
+      - CCX_NOTIFICATION_WRITER__STORAGE__PG_HOST=db
+      - CCX_NOTIFICATION_WRITER__STORAGE__PG_PORT=5432
+      - CCX_NOTIFICATION_WRITER__STORAGE__PG_DB_NAME=notification
+      - CCX_NOTIFICATION_WRITER__STORAGE__PG_PARAMS=sslmode=disable
+    entrypoint:
+      - /bin/sh
+      - -c
+      - ./ccx-notification-writer --db-init-migration && ./ccx-notification-writer --db-init && ./ccx-notification-writer --migrate latest
+
+  # Creates cluster_rule_toggle and rule_disable (the disabled rules). The BDD
+  # tests do the same in a test step ("I migrate aggregator database to latest
+  # version"), with the same database name and credentials.
+  init-aggregator-db:
+    image: quay.io/redhat-services-prod/obsint-processing-tenant/aggregator/aggregator:latest
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      - INSIGHTS_RESULTS_AGGREGATOR__STORAGE_BACKEND__USE=ocp_recommendations
+      - INSIGHTS_RESULTS_AGGREGATOR__OCP_RECOMMENDATIONS_STORAGE__TYPE=sql
+      - INSIGHTS_RESULTS_AGGREGATOR__OCP_RECOMMENDATIONS_STORAGE__DB_DRIVER=postgres
+      - INSIGHTS_RESULTS_AGGREGATOR__OCP_RECOMMENDATIONS_STORAGE__PG_USERNAME=postgres
+      - INSIGHTS_RESULTS_AGGREGATOR__OCP_RECOMMENDATIONS_STORAGE__PG_PASSWORD=postgres
+      - INSIGHTS_RESULTS_AGGREGATOR__OCP_RECOMMENDATIONS_STORAGE__PG_HOST=db
+      - INSIGHTS_RESULTS_AGGREGATOR__OCP_RECOMMENDATIONS_STORAGE__PG_PORT=5432
+      - INSIGHTS_RESULTS_AGGREGATOR__OCP_RECOMMENDATIONS_STORAGE__PG_DB_NAME=aggregator
+      - INSIGHTS_RESULTS_AGGREGATOR__OCP_RECOMMENDATIONS_STORAGE__PG_PARAMS=sslmode=disable
+    command: ["/insights-results-aggregator", "migration", "latest"]
+
+  # Reads ccx.ocp.results and writes the reports into new_reports
+  notification-writer:
+    image: quay.io/redhat-services-prod/obsint-processing-tenant/notification-writer/notification-writer:latest
+    restart: on-failure
+    depends_on:
+      init-notification-db:
+        condition: service_completed_successfully
+      create-topics:
+        condition: service_completed_successfully
+    environment:
+      - CCX_NOTIFICATION_WRITER__STORAGE__DB_DRIVER=postgres
+      - CCX_NOTIFICATION_WRITER__STORAGE__PG_USERNAME=postgres
+      - CCX_NOTIFICATION_WRITER__STORAGE__PG_PASSWORD=postgres
+      - CCX_NOTIFICATION_WRITER__STORAGE__PG_HOST=db
+      - CCX_NOTIFICATION_WRITER__STORAGE__PG_PORT=5432
+      - CCX_NOTIFICATION_WRITER__STORAGE__PG_DB_NAME=notification
+      - CCX_NOTIFICATION_WRITER__STORAGE__PG_PARAMS=sslmode=disable
+      - CCX_NOTIFICATION_WRITER__BROKER__ENABLED=true
+      - CCX_NOTIFICATION_WRITER__BROKER__ADDRESSES=local-kafka:19092
+      - CCX_NOTIFICATION_WRITER__BROKER__SECURITY_PROTOCOL=PLAINTEXT
+      - CCX_NOTIFICATION_WRITER__BROKER__TOPIC=ccx.ocp.results
+      - CCX_NOTIFICATION_WRITER__BROKER__GROUP=ccx-notification-writer
+      - CCX_NOTIFICATION_WRITER__METRICS__ADDRESS=:8080
+      - CCX_NOTIFICATION_WRITER__TRACKER__TOPIC=platform.payload-status
+      - CCX_NOTIFICATION_WRITER__TRACKER__SERVICE_NAME=ccx-notification-writer
+
+  # Mocks from the insights-behavioral-spec image. The BDD tests start the same
+  # mocks inside their container. The content service serves test_rule, with
+  # one error key for each total risk.
+  content-service:
+    image: &bdd quay.io/redhat-services-prod/obsint-processing-tenant/insights-behavioral-spec/insights-behavioral-spec:latest
+    ports:
+      - 8082:8082
+    working_dir: /insights-behavioral-spec/mocks/insights-content-service
+    entrypoint: ["/insights-behavioral-spec-venv/bin/python", "-m", "uvicorn", "content_server:app", "--host", "0.0.0.0", "--port", "8082"]
+
+  pushgateway:
+    image: quay.io/prometheus/pushgateway:v1.11.5
+    ports:
+      - 9091:9091
+
+  # Only needed for the ServiceLog target: podman compose --profile servicelog up -d
+  template-renderer:
+    profiles: [servicelog]
+    image: *bdd
+    ports:
+      - 8083:8083
+    working_dir: /insights-behavioral-spec/mocks/content-template-renderer
+    entrypoint: ["/insights-behavioral-spec-venv/bin/python", "-m", "uvicorn", "content_template_renderer:app", "--host", "0.0.0.0", "--port", "8083"]
+
+  service-log:
+    profiles: [servicelog]
+    image: *bdd
+    ports:
+      - 8000:8000
+    working_dir: /insights-behavioral-spec/mocks/service-log
+    entrypoint: ["/insights-behavioral-spec-venv/bin/python", "-m", "uvicorn", "service_log:app", "--host", "0.0.0.0", "--port", "8000"]
+
+  token-refreshment:
+    profiles: [servicelog]
+    image: *bdd
+    ports:
+      - 8001:8001
+    working_dir: /insights-behavioral-spec/mocks/token-refreshment
+    entrypoint: ["/insights-behavioral-spec-venv/bin/python", "-m", "uvicorn", "token_refreshment:app", "--host", "0.0.0.0", "--port", "8001"]
