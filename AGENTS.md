@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The CCX Notification Service detects new or changed OCP Advisor rule hits and notifies customers about them. It runs as a periodic CronJob (with `--instant-reports --verbose`) on OpenShift, not as a long-running deployment. Two separate CronJobs exist in production: one sends notifications via Kafka (`to-notification-backend`) and the other sends entries to the OCM ServiceLog API (`to-service-log`). Only one target can be active per deployment.
+The CCX Notification Service detects new or changed OCP Advisor rule hits and notifies customers about them. It runs as a periodic CronJob (with `--instant-reports`, see Deployment for all the flags) on OpenShift, not as a long-running deployment. Two separate CronJobs exist in production: one sends notifications via Kafka (`to-notification-backend`) and the other sends entries to the OCM ServiceLog API (`to-service-log`). Only one target can be active per deployment.
 
 The service reads from the notification database (populated by `ccx-notification-writer` consuming from Kafka), compares new reports against previously reported ones using a cooldown mechanism, and sends notifications only for genuinely new issues that exceed the configured total risk threshold.
 
@@ -58,15 +58,15 @@ This is where most of the business logic lives. Key files and their responsibili
 
 **Database connections.** The service's main database is the notification DB (shared with `ccx-notification-writer`). All tables it reads from and writes to during processing (`new_reports`, `reported`, `states`, `notification_types`, `read_errors`) are in this one database. In addition, unless `--ignore-disabled-rules` is set, the service opens a short-lived read-only connection to the aggregator database (configured in `[aggregator_storage]`) at startup, reads the rules customers disabled from `cluster_rule_toggle` and `rule_disable`, and closes the connection before processing any cluster.
 
-**The `new_reports` table.** This is the input queue for the service, populated by `ccx-notification-writer` consuming from Kafka. Each row contains `org_id`, `account_number`, `cluster` (UUID), `report` (full JSON with all rule hits), `updated_at`, and `kafka_offset`. When the service reads from this table, `ReadClusterList()` uses `SELECT DISTINCT ON (cluster) ... ORDER BY cluster, updated_at DESC`, which means only the most recent report per cluster is processed. Older entries for the same cluster are ignored. The table is not cleaned up during normal processing — cleanup is done by running the service with the `--new-reports-cleanup` flag (or `--cleanup-on-startup` to clean both `new_reports` and `reported` before processing).
+**The `new_reports` table.** This is the input queue for the service, populated by `ccx-notification-writer` consuming from Kafka. Each row contains `org_id`, `account_number`, `cluster` (UUID), `report` (full JSON with all rule hits), `updated_at`, and `kafka_offset`. When the service reads from this table, `ReadClusterList()` uses `SELECT DISTINCT ON (cluster) ... ORDER BY cluster, updated_at DESC`, which means only the most recent report per cluster is processed. Older entries for the same cluster are ignored. The table is not cleaned up during normal processing. In deployed environments the `ccx-notification-db-cleaner` job from ccx-notification-writer cleans it (8 days in prod). This service can do it too with `--new-reports-cleanup` (or `--cleanup-on-startup` to clean both `new_reports` and `reported` before processing).
 
 **The `reported` table and its states.** Every time the service processes a cluster, it inserts a new row into the `reported` table (it never updates existing rows, the table is append-only). The primary key is `(org_id, cluster, notified_at)` where `notified_at` is set to `time.Now()` on each run, so each run produces a new row. The `state` column records what happened. The state IDs are read from the `states` table in the database at runtime via `ReadStates()`, but in practice they map to:
 
 | State | Value   | Meaning |
 |-------|---------|---------|
 | 1     | `sent`  | Notification was delivered to the customer |
-| 2     | `same`  | Skipped, no new issues compared to what was previously reported |
-| 3     | `lower` | Skipped, all issues were below the total risk threshold |
+| 2     | `same`  | Skipped, no new issues compared to what was previously reported, or none of them passed the filters |
+| 3     | `lower` | Not used, such clusters get `same` |
 | 4     | `error` | Notification delivery failed |
 
 The `event_type_id` column tracks the notification target (1 = Kafka, 2 = ServiceLog, defined as constants in `types/types.go`). Kafka and ServiceLog cooldowns are tracked independently.

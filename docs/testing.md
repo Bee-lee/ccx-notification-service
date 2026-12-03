@@ -46,7 +46,7 @@ In order to run these tests, the following steps need to be made:
 1. run the `notification_service_tests.sh` from this subdirectory (or follow any relevant docs)
 
 List of all test scenarios prepared for this service is available at
-<https://github.com/RedHatInsights/insights-behavioral-spec#ccx-notification-service>
+<https://github.com/RedHatInsights/insights-behavioral-spec/tree/main/features/ccx-notification-service>
 
 ## End-to-end test
 
